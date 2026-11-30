@@ -1,121 +1,184 @@
 #pragma once
-#include <array>
-#include <chrono>
-#include <optional>
-#include <vector>
-#include <modules/gui/color.hpp>
+#include "render_settings.hpp"
 
-namespace eclipse::labels {
-    inline static std::array eventNames = {
-        "Always", "Custom", "On Death", "On Button Hold", "On Noclip Death"
+#include <Geode/loader/Event.hpp>
+
+namespace ffmpeg::events {
+namespace impl {
+    constexpr size_t VTABLE_VERSION = 1;
+    using CreateRecorder_t = void*(*)();
+    using DeleteRecorder_t = void(*)(void*);
+    using InitRecorder_t = geode::Result<>(*)(void*, const RenderSettings&);
+    using StopRecorder_t = void(*)(void*);
+    using WriteFrame_t = geode::Result<>(*)(void*, std::span<uint8_t const>);
+    using GetAvailableCodecs_t = std::vector<std::string>(*)();
+    using MixVideoAudio_t = geode::Result<>(*)(asp::fs::PathView, asp::fs::PathView, asp::fs::PathView);
+    using MixVideoRaw_t = geode::Result<>(*)(asp::fs::PathView, std::span<float>, asp::fs::PathView);
+
+    struct VTable {
+        CreateRecorder_t createRecorder = nullptr;
+        DeleteRecorder_t deleteRecorder = nullptr;
+        InitRecorder_t initRecorder = nullptr;
+        StopRecorder_t stopRecorder = nullptr;
+        WriteFrame_t writeFrame = nullptr;
+        GetAvailableCodecs_t getAvailableCodecs = nullptr;
+        MixVideoAudio_t mixVideoAudio = nullptr;
+        MixVideoRaw_t mixVideoRaw = nullptr;
     };
 
-    inline static std::array visibleNames = {
-        "Don't Modify", "Show", "Hide"
+    struct FetchVTableEvent : geode::Event<FetchVTableEvent, bool(VTable&, size_t)> {
+        using Event::Event;
     };
 
-    /// @brief If a specified requirement is met, modify the label properties.
-    struct LabelEvent {
-        enum class Type {
-            Always        = 0, // Unconditional (useful for testing, etc.)
-            Custom        = 1, // Use RIFT to check for a condition
-            OnDeath       = 2, // When the player is dead
-            OnButtonHold  = 3, // When the player is holding a button
-            OnNoclipDeath = 4, // When the player is dying in noclip mode
-        };
-
-        ~LabelEvent();
-
-        inline static size_t instanceCount = 0;
-
-        bool enabled = true;      // whether the event is enabled
-        Type type = Type::Custom; // type of the event
-
-        std::string condition; // RIFT condition (e.g. "progress >= bestPercent")
-
-        // Properties to modify (optional means don't modify)
-        std::optional<bool> visible;
-        std::optional<float> scale;
-        std::optional<gui::Color> color;
-        std::optional<float> opacity;
-        std::optional<std::string> font;
-
-        // Animation properties
-        float delay = 0.f;    // delay before the animation starts
-        float duration = 0.f; // how long the new state should last after condition is no longer met
-        float easing = 0.f;   // time to ease in/out the animation (only for scale and color)
-
-        size_t id = instanceCount++;
-    };
-
-    /// @brief Holds information about event that happened.
-    struct Event {
-        size_t labelId;
-        size_t eventId;
-        LabelEvent* event;
-        struct LabelSettings* settings;
-
-        Event(size_t labelId, size_t eventId, LabelEvent* event, LabelSettings* settings)
-            : labelId(labelId), eventId(eventId), event(event), settings(settings) {}
-
-        std::chrono::time_point<std::chrono::steady_clock> beginTime;
-        std::chrono::time_point<std::chrono::steady_clock> endTime;
-        bool started = false;
-        bool ended = false;
-
-        float getProgress() const;
-        bool hasEnded() const;
-
-        struct EventState {
-            bool visible;
-            float scale;
-            gui::Color color;
-            std::string font;
-        };
-
-        void processState(EventState& state) const;
-
-        void start() {
-            if (started) return;
-            beginTime = std::chrono::steady_clock::now();
-            started = true;
+    inline VTable& getVTable() {
+        static VTable vtable;
+        static bool initialized = false;
+        if (!initialized) {
+            initialized = FetchVTableEvent().send(vtable, VTABLE_VERSION);
         }
-
-        void end() {
-            if (ended) return;
-            endTime = std::chrono::steady_clock::now();
-            ended = true;
-        }
-    };
-
-    /// @brief Manager for label events, used to queue and process events.
-    class EventManager {
-    public:
-        static EventManager& get();
-
-        void queueEvent(LabelEvent const& event, LabelSettings* label);
-        void dequeueEvent(LabelEvent const& event, LabelSettings const* label);
-
-        /// @brief Remove all events for a label. Call this when the label is deleted.
-        void removeEvents(LabelSettings const* label);
-        /// @brief Remove a specific event.
-        void removeEvent(LabelEvent const* event);
-
-        Event* getEvent(size_t labelId, size_t eventId);
-        void processEvents();
-
-    private:
-        std::vector<Event> m_events;
-    };
+        return vtable;
+    }
 }
 
-template <>
-struct matjson::Serialize<eclipse::labels::LabelEvent::Type> {
-    static Value toJson(eclipse::labels::LabelEvent::Type const& type) {
-        return static_cast<int>(type);
+class Recorder {
+public:
+    Recorder() {
+        auto& vtable = impl::getVTable();
+        if (!vtable.createRecorder) {
+            m_ptr = nullptr;
+        } else {
+            m_ptr = vtable.createRecorder();
+        }
     }
-    static geode::Result<eclipse::labels::LabelEvent::Type> fromJson(Value const& value) {
-        GEODE_UNWRAP_INTO(auto intValue, value.as<int>());
-        return geode::Ok(static_cast<eclipse::labels::LabelEvent::Type>(intValue));
+
+    ~Recorder() {
+        if (m_ptr) {
+            auto& vtable = impl::getVTable();
+            if (vtable.deleteRecorder) {
+                vtable.deleteRecorder(m_ptr);
+            }
+        }
+    }
+
+    bool isValid() const { return m_ptr != nullptr; }
+
+    /**
+     * @brief Initializes the Recorder with the specified rendering settings.
+     *
+     * This function configures the recorder with the given render settings,
+     * allocates necessary resources, and prepares for video encoding.
+     *
+     * @param settings The rendering settings that define the output characteristics,
+     *                 including codec, bitrate, resolution, and pixel format.
+     *
+     * @return true if initialization is successful, false otherwise.
+     */
+    geode::Result<> init(RenderSettings const& settings) {
+        auto& vtable = impl::getVTable();
+        if (!vtable.initRecorder) {
+            return geode::Err("FFmpeg API is not available.");
+        }
+        return vtable.initRecorder(m_ptr, settings);
+    }
+    /**
+     * @brief Stops the recording process and finalizes the output file.
+     *
+     * This function ensures that all buffered frames are written to the output file,
+     * releases allocated resources, and properly closes the output file.
+     */
+    void stop() {
+        auto& vtable = impl::getVTable();
+        if (vtable.stopRecorder) {
+            vtable.stopRecorder(m_ptr);
+        }
+    }
+
+    /**
+     * @brief Writes a single video frame to the output.
+     *
+     * This function takes the frame data as a byte vector and encodes it
+     * to the output file. The frame data must match the expected format and
+     * dimensions defined during initialization.
+     *
+     * @param frameData A vector containing the raw frame data to be written.
+     *
+     * @return true if the frame is successfully written, false if there is an error.
+     *
+     * @warning Ensure that the frameData size matches the expected dimensions of the frame.
+     */
+    geode::Result<> writeFrame(std::span<uint8_t const> frameData) {
+        auto& vtable = impl::getVTable();
+        if (!vtable.writeFrame) {
+            return geode::Err("FFmpeg API is not available.");
+        }
+        return vtable.writeFrame(m_ptr, frameData);
+    }
+
+    /**
+     * @brief Retrieves a list of available codecs for video encoding.
+     *
+     * This function iterates through all available codecs in FFmpeg and
+     * returns a sorted vector of codec names.
+     *
+     * @return A vector representing the names of available codecs.
+     */
+    static std::vector<std::string> getAvailableCodecs() {
+        auto& vtable = impl::getVTable();
+        if (!vtable.getAvailableCodecs) {
+            return {};
+        }
+        return vtable.getAvailableCodecs();
+    }
+
+private:
+    void* m_ptr = nullptr;
+};
+
+class AudioMixer {
+public:
+    AudioMixer() = delete;
+
+    /**
+     * @brief Mixes a video file and an audio file into a single MP4 output.
+     *
+     * This function takes an input video file and an audio file, and merges them into a single MP4 output file.
+     * The output MP4 file will have both the video and audio streams synchronized.
+     *
+     * @param videoFile The path to the input video file.
+     * @param audioFile The path to the input audio file.
+     * @param outputMp4File The path where the output MP4 file will be saved.
+     *
+     * @warning The audio file is expected to contain stereo (dual-channel) audio. Using other formats might lead to unexpected results.
+     * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+     */
+    static geode::Result<> mixVideoAudio(asp::fs::PathView videoFile, asp::fs::PathView audioFile, asp::fs::PathView outputMp4File) {
+        auto& vtable = impl::getVTable();
+        if (!vtable.mixVideoAudio) {
+            return geode::Err("FFmpeg API is not available.");
+        }
+        return vtable.mixVideoAudio(videoFile, audioFile, outputMp4File);
+    }
+
+    /**
+     * @brief Mixes a video file and raw audio data into a single MP4 output.
+     *
+     * This function takes an input video file and raw audio data (in the form of a vector of floating-point samples),
+     * and merges them into a single MP4 output file.
+     *
+     * @param videoFile The path to the input video file.
+     * @param raw A vector containing the raw audio data (floating-point samples).
+     * @param outputMp4File The path where the output MP4 file will be saved.
+     *
+     * @warning The raw audio data is expected to be stereo (dual-channel). Using mono or multi-channel audio might lead to issues.
+     * @warning The video file is expected to contain a single video stream. Only the first video stream will be copied.
+     */
+    static geode::Result<> mixVideoRaw(asp::fs::PathView videoFile, std::span<float> raw, asp::fs::PathView outputMp4File) {
+        auto& vtable = impl::getVTable();
+        if (!vtable.mixVideoRaw) {
+            return geode::Err("FFmpeg API is not available.");
+        }
+        return vtable.mixVideoRaw(videoFile, raw, outputMp4File);
     }
 };
+
+}
