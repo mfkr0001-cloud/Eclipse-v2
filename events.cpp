@@ -1,186 +1,142 @@
-#define ECLIPSE_DONT_DEFINE_IMPLS
-#include <eclipse.hpp>
-#include <modules/config/config.hpp>
-#include <modules/gui/gui.hpp>
-#include <modules/labels/variables.hpp>
+#include "events.hpp"
+#include <modules/gui/imgui/animation/easing.hpp>
 
-#include <modules/gui/components/button.hpp>
-#include <modules/gui/components/input-float.hpp>
-#include <modules/gui/components/label.hpp>
-#include <modules/gui/components/toggle.hpp>
+#include "setting.hpp"
 
-#include <memory>
-#include <ranges>
-#include <modules/bot/bot.hpp>
-
-#include "mods.hpp"
-
-namespace eclipse::hacks {
-    namespace Bot { bot::Bot& getBot(); }
-    namespace Global { std::map<std::string_view, bool> const& getAttemptCheats(); }
-}
-
-namespace eclipse::api {
-using namespace geode::prelude;
-
-StringMap<Function<bool()>> g_cheats;
-StringMap<Function<bool()>>& getCheats() { return g_cheats; }
-
-std::string formatRiftString(std::string_view source) {
-    auto res = rift::format(source, labels::VariableManager::get().getVariables());
-    if (res.isErr()) {
-        return std::string(res.unwrapErr().message());
-    }
-    return std::move(res).unwrap();
-}
-
-template <config::SupportedType T>
-void setRiftVariable(std::string name, T value) {
-    if constexpr (std::same_as<T, label::null_t>) {
-         labels::VariableManager::get().removeVariable(std::move(name));
-    } else {
-        labels::VariableManager::get().setVariable(std::move(name), std::move(value));
-    }
-}
-
-template <config::SupportedType T>
-geode::Result<T> getRiftVariable(std::string_view name) {
-    auto val = labels::VariableManager::get().getVariable(std::string(name));
-
-    #define HANDLE_CASE(type) \
-    if (val.is##type()) { return geode::Ok(val.get##type()); } \
-    else { return geode::Err("Value is not of type " #type); }
-
-    if constexpr (std::same_as<T, std::string>) {
-        HANDLE_CASE(String)
-    } else if constexpr (std::same_as<T, bool>) {
-        HANDLE_CASE(Boolean)
-    } else if constexpr (std::same_as<T, int64_t>) {
-        HANDLE_CASE(Integer)
-    } else if constexpr (std::same_as<T, double>) {
-        HANDLE_CASE(Float)
-    } else if constexpr (std::same_as<T, label::null_t>) {
-        if (val.isNull()) return Ok(std::nullptr_t{});
-        return Err("Value is not null");
-    } else if constexpr (std::same_as<T, matjson::Value>) {
-        return Ok(val.toJson());
-    } else {
-        return Err("Unsupported type");
+namespace eclipse::labels {
+    LabelEvent::~LabelEvent() {
+        EventManager::get().removeEvent(this);
     }
 
-    #undef HANDLE_CASE
-}
+    float Event::getProgress() const {
+        auto now = std::chrono::steady_clock::now();
+        auto delay = event->delay * 1000;       // how long to wait after the event starts
+        auto duration = event->duration * 1000; // how long the event should last after the condition is no longer met
+        auto easing = event->easing * 1000;     // smoothing for the animation
 
-$execute {
-    __internal__::FetchVTableEvent().listen([](__internal__::VTable& vtable, size_t version) {
-        // version is unused for now
-        (void) version;
+        if (event->type == LabelEvent::Type::Always) {
+            return 1.f;
+        }
 
-        // config
-        vtable.Config_getBool = &config::getTemp<bool>;
-        vtable.Config_getInt = &config::getTemp<int>;
-        vtable.Config_getDouble = &config::getTemp<double>;
-        vtable.Config_getString = &config::getTemp<std::string>;
-        vtable.Config_getStringView = &config::getTemp<std::string_view>;
-        vtable.Config_getBoolInternal = &config::get<bool>;
-        vtable.Config_getIntInternal = &config::get<int>;
-        vtable.Config_getDoubleInternal = &config::get<double>;
-        vtable.Config_getStringInternal = &config::get<std::string>;
-        vtable.Config_getStringViewInternal = &config::get<std::string_view>;
-        vtable.Config_setBool = &config::setTemp<bool>;
-        vtable.Config_setInt = &config::setTemp<int>;
-        vtable.Config_setDouble = &config::setTemp<double>;
-        vtable.Config_setString = &config::setTemp<std::string>;
-        vtable.Config_setStringView = &config::setTemp<std::string_view>;
-        vtable.Config_setBoolInternal = &config::set<bool>;
-        vtable.Config_setIntInternal = &config::set<int>;
-        vtable.Config_setDoubleInternal = &config::set<double>;
-        vtable.Config_setStringInternal = &config::set<std::string>;
-        vtable.Config_setStringViewInternal = &config::set<std::string_view>;
+        auto timePassed = std::chrono::duration_cast<std::chrono::milliseconds>(now - beginTime).count();
 
-        // label
-        vtable.FormatRiftString = &formatRiftString;
-        vtable.GetRiftVariableNull = &getRiftVariable<label::null_t>;
-        vtable.GetRiftVariableBool = &getRiftVariable<bool>;
-        vtable.GetRiftVariableInt = &getRiftVariable<int64_t>;
-        vtable.GetRiftVariableDouble = &getRiftVariable<double>;
-        vtable.GetRiftVariableString = &getRiftVariable<std::string>;
-        vtable.GetRiftVariableObject = &getRiftVariable<matjson::Value>;
-        vtable.SetRiftVariableNull = &setRiftVariable<label::null_t>;
-        vtable.SetRiftVariableBool = &setRiftVariable<bool>;
-        vtable.SetRiftVariableInt = &setRiftVariable<int64_t>;
-        vtable.SetRiftVariableDouble = &setRiftVariable<double>;
-        vtable.SetRiftVariableString = &setRiftVariable<std::string>;
-        vtable.SetRiftVariableObject = &setRiftVariable<matjson::Value>;
+        // if we're still in the delay, return 0%
+        if (timePassed <= delay) return 0.f;
 
-        // modules
-        vtable.RegisterCheat = +[](std::string name, Function<bool()> callback) { g_cheats[std::move(name)] = std::move(callback); };
-        vtable.LoadReplay = +[](asp::fs::PathView path) { return hacks::Bot::getBot().load(path); };
-        vtable.LoadReplayFromData = +[](std::span<uint8_t> data) { return hacks::Bot::getBot().load(data); };
-        vtable.CheckCheatsEnabled = +[] { return config::getTemp<"hasCheats", bool>(false); };
-        vtable.CheckCheatedInAttempt = +[] { return config::getTemp<"trippedSafeMode", bool>(false); };
-        vtable.GetHackingModules = +[] {
-            return hacks::Global::getAttemptCheats() | std::views::transform([](auto& pair) {
-                return HackingModule {
-                    .name = pair.first,
-                    .state = pair.second ? HackingModule::State::Enabled : HackingModule::State::Tripped
-                };
-            }) | std::ranges::to<std::vector>();
-        };
+        if (ended) {
+            auto timePassedExit = std::chrono::duration_cast<std::chrono::milliseconds>(now - endTime).count();
 
-        // components
-        vtable.CreateMenuTab = +[](std::string_view name) { gui::MenuTab::find(name); };
-        vtable.CreateLabel = +[](std::string_view tabName, std::string title) -> size_t {
-            auto tab = gui::MenuTab::find(tabName);
-            if (!tab) return 0;
-            auto label = tab->addLabel(std::move(title));
-            return label->getUID();
-        };
-        vtable.CreateToggle = +[](std::string_view tabName, std::string id, std::string title, Function<void(bool)> callback) -> size_t {
-            auto tab = gui::MenuTab::find(tabName);
-            if (!tab) return 0;
-            return tab->addToggle(std::move(title), std::move(id))
-                      ->callback(std::move(callback))
-                      ->handleKeybinds()
-                      ->disableSaving()
-                      ->getUID();
-        };
-        vtable.CreateInputFloat = +[](std::string_view tabName, std::string title, std::string id, Function<void(float)> callback) -> size_t {
-            auto tab = gui::MenuTab::find(tabName);
-            if (!tab) return 0;
-            return tab->addInputFloat(std::move(title), std::move(id))
-                      ->callback(std::move(callback))
-                      ->disableSaving()
-                      ->getUID();
-        };
-        vtable.CreateButton = +[](std::string_view tabName, std::string title, Function<void()> callback) -> size_t {
-            auto tab = gui::MenuTab::find(tabName);
-            if (!tab) return 0;
-            return tab->addButton(std::move(title))
-                      ->callback(std::move(callback))
-                      ->getUID();
-        };
-        vtable.SetComponentDescription = +[](size_t id, std::string description) {
-            auto component = gui::Component::find(id);
-            if (!component) return;
-            component->setDescription(std::move(description));
-        };
-        vtable.SetLabelText = +[](size_t id, std::string text) {
-            auto component = gui::Component::find(id);
-            if (!component || component->getType() != gui::ComponentType::Label) return;
-            static_cast<gui::LabelComponent*>(component)->setText(std::move(text));
-        };
-        vtable.SetInputFloatParams = +[](size_t id, std::optional<float> min, std::optional<float> max, std::optional<std::string> format) {
-            auto component = gui::Component::find(id);
-            if (!component || component->getType() != gui::ComponentType::InputFloat) return;
-            auto inputFloat = static_cast<gui::InputFloatComponent*>(component);
-            if (min) inputFloat->setMin(min.value());
-            if (max) inputFloat->setMax(max.value());
-            if (format) inputFloat->setFormat(std::move(format).value());
-        };
+            // calculate progress for ending the event
+            //       |          |             |
+            //    endTime    duration       easing
+            //     (100%)     (100%)  (50%)  (0%)
 
-        return ListenerResult::Stop;
-    }).leak();
-}
+            // if we're still in the exit duration, return 100%
+            if (timePassedExit <= duration) return 1.f;
 
+            // otherwise, calculate the easing
+            auto progress = 1 - std::clamp((timePassedExit - duration) / easing, 0.f, 1.f);
+            return std::clamp(gui::animation::easing::easeOutQuad(progress), 0.0, 1.0);
+        }
+
+        // calculate progress for starting the event
+        //        |          |              |
+        //    beginTime    delay          easing
+        //       (0%)      (0%)   (50%)   (100%)
+
+        auto progress = std::clamp((timePassed - delay) / easing, 0.f, 1.f);
+        return std::clamp(gui::animation::easing::easeInQuad(progress), 0.0, 1.0);
+    }
+
+    bool Event::hasEnded() const {
+        return ended && getProgress() == 0.f;
+    }
+
+    static float ease(float start, float end, float progress) {
+        return start + (end - start) * progress;
+    }
+
+    void Event::processState(EventState& state) const {
+        auto progress = getProgress();
+
+        if (event->visible.has_value() && progress == 1.f) {
+            state.visible = event->visible.value();
+        }
+
+        if (event->scale.has_value()) {
+            state.scale = ease(state.scale, event->scale.value(), progress);
+        }
+
+        auto color = state.color;
+        if (event->opacity.has_value()) {
+            color.a = ease(state.color.a, event->opacity.value(), progress);
+        }
+
+        if (event->color.has_value()) {
+            color = gui::Color{
+                ease(state.color.r, event->color->r, progress),
+                ease(state.color.g, event->color->g, progress),
+                ease(state.color.b, event->color->b, progress),
+                color.a
+            };
+        }
+
+        state.color = color;
+
+        if (event->font.has_value() && progress == 1.f) {
+            state.font = event->font.value();
+        }
+    }
+
+    EventManager& EventManager::get() {
+        static EventManager instance;
+        return instance;
+    }
+
+    void EventManager::queueEvent(LabelEvent const& event, LabelSettings* label) {
+        // check if the event is already queued
+        if (auto* existing = getEvent(label->id, event.id)) {
+            // if it has ended, recreate it
+            if (existing->hasEnded()) {
+                removeEvent(existing->event);
+                m_events.emplace_back(Event{label->id, event.id, const_cast<LabelEvent*>(&event), label});
+            }
+
+            existing->start();
+            return;
+        }
+
+        auto& e = m_events.emplace_back(Event{label->id, event.id, const_cast<LabelEvent*>(&event), label});
+        e.start();
+    }
+
+    void EventManager::dequeueEvent(LabelEvent const& event, LabelSettings const* label) {
+        if (auto* e = getEvent(label->id, event.id)) {
+            e->end();
+            if (e->hasEnded()) {
+                removeEvent(e->event);
+            }
+        }
+    }
+
+    void EventManager::removeEvents(LabelSettings const* label) {
+        std::erase_if(m_events, [label](Event const& event) {
+            return event.settings == label;
+        });
+    }
+
+    void EventManager::removeEvent(LabelEvent const* event) {
+        std::erase_if(m_events, [event](Event const& e) {
+            return e.event == event;
+        });
+    }
+
+    Event* EventManager::getEvent(size_t labelId, size_t eventId) {
+        for (auto& event : m_events) {
+            if (event.labelId == labelId && event.eventId == eventId) {
+                return &event;
+            }
+        }
+        return nullptr;
+    }
 }

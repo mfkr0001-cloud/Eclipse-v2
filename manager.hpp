@@ -1,209 +1,268 @@
 #pragma once
+
+#include <functional.hpp>
+#include <Geode/Geode.hpp>
+
+#include <functional>
 #include <memory>
-#include <modules/gui/color.hpp>
-#include <modules/gui/gui.hpp>
-#include <modules/gui/imgui/imgui.hpp>
+#include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include <Geode/utils/Keyboard.hpp>
 
-#define PROPERTY_CS(type, member, name) private: type member; \
-public: type get##name() const { return member; }
+namespace eclipse::keybinds {
+    enum class Keys : uint8_t {
+        None,
 
-#define CR_PROPERTY_CS(type, member, name) private: type member; \
-public: type const& get##name() const { return member; }
+        // Letters
+        A, B, C, D, E, F, G, H, I, J, K, L, M,
+        N, O, P, Q, R, S, T, U, V, W, X, Y, Z,
 
-#define PROPERTY(type, member, name) PROPERTY_CS(type, member, name) \
-void set##name(type value) { member = value; }
+        // Symbols
+        Space, Apostrophe, Comma, Minus, Period, Slash, Semicolon, Equal,
+        LeftBracket, Backslash, RightBracket, GraveAccent, World1, World2,
 
-#define CR_PROPERTY(type, member, name) CR_PROPERTY_CS(type, member, name) \
-void set##name(type const& value) { member = value; }\
-void set##name(type&& value) { member = std::move(value); }
+        // Numbers
+        Num0, Num1, Num2, Num3, Num4, Num5, Num6, Num7, Num8, Num9,
 
-#define COLOR_PROPERTY(member, name) CR_PROPERTY(Color, member, name)
+        // Function keys
+        F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12, F13,
+        F14, F15, F16, F17, F18, F19, F20, F21, F22, F23, F24, F25,
 
-namespace eclipse::gui {
-    constexpr auto THEME_SCHEMA_VERSION = 1;
+        // Keypad
+        NumPad0, NumPad1, NumPad2, NumPad3, NumPad4, NumPad5, NumPad6, NumPad7, NumPad8, NumPad9,
+        NumPadDecimal, NumPadDivide, NumPadMultiply, NumPadSubtract, NumPadAdd, NumPadEnter, NumPadEqual,
 
-    struct ThemeMeta {
-        std::string name;
-        asp::fs::Path path;
+        // Special keys
+        Menu, Escape, Enter, Tab, Backspace, Insert, Delete, Home, End, PageUp, PageDown,
+        CapsLock, ScrollLock, NumLock, PrintScreen, Pause,
+
+        // Arrow keys
+        Up, Down, Left, Right,
+
+        // Modifier keys
+        LeftShift, LeftControl, LeftAlt, LeftSuper, RightShift, RightControl, RightAlt, RightSuper,
+
+        // Mouse buttons
+        MouseLeft, MouseRight, MouseMiddle, MouseButton4, MouseButton5,
+
+        // Controller buttons
+        GamepadButtonA, GamepadButtonB, GamepadButtonX, GamepadButtonY,
+        GamepadButtonUp, GamepadButtonDown, GamepadButtonLeft, GamepadButtonRight,
+        GamepadButtonLeftBumper, GamepadButtonRightBumper,
+        GamepadButtonLeftTrigger,GamepadButtonRightTrigger,
+        GamepadButtonBack, GamepadButtonStart,
+
+        // System keys
+        MenuKey, LastKey,
+
+        // Unknown key
+        Unknown
     };
 
-    /// @brief Holds current theme configuration and manages saving/loading themes.
-    class ThemeManager {
-        /// @brief Loads current theme/default values
-        ThemeManager();
+    Keys& operator++(Keys& key);
+    Keys operator++(Keys& key, int);
 
-        /// @brief Sets all values to default ones. Used to ensure nothing is left uninitialized when loading a theme.
-        void setDefaults();
+    static constexpr int KEY_COUNT = static_cast<int>(Keys::LastKey);
 
-        /// === Saving/loading
+    struct KeybindProps {
+        Keys key;
+        geode::KeyboardModifier mods;
+
+        constexpr KeybindProps(Keys key = Keys::None, geode::KeyboardModifier mods = {}) noexcept
+            : key(key), mods(mods) {}
+
+        constexpr bool operator==(KeybindProps const& other) const noexcept {
+            return key == other.key && mods == other.mods;
+        }
+
+        constexpr bool operator==(Keys other) const noexcept {
+            return key == other;
+        }
+    };
+
+    struct KeyEvent {
+        double timestamp;
+        KeybindProps props;
+        bool down;
+    };
+
+    /// @brief Convert a key to a string.
+    /// @param key Key to convert.
+    /// @return String representation of the key.
+    [[nodiscard]] std::string keyToString(KeybindProps key);
+
+    /// @brief Convert a string to a key.
+    /// @param key String to convert.
+    /// @return Key representation of the string.
+    [[nodiscard]] Keys stringToKey(std::string_view key);
+
+    /// @brief Check if a key is currently being pressed.
+    bool isKeyDown(Keys key);
+
+    /// @brief Check if a keybind is currently being pressed.
+    bool isKeyDown(KeybindProps key);
+
+    /// @brief Check if a key was pressed this frame.
+    bool isKeyPressed(Keys key);
+
+    /// @brief Check if a keybind was pressed this frame.
+    bool isKeyPressed(KeybindProps key);
+
+    /// @brief Check if a key was released this frame.
+    bool isKeyReleased(Keys key);
+
+    /// @brief Check if a keybind was released this frame.
+    bool isKeyReleased(KeybindProps key);
+
+    /// @brief Get the current modifiers state.
+    /// @return The current modifiers state.
+    geode::KeyboardModifier getCurrentModifiers();
+
+    /// @brief A keybind that can be used to execute a callback when a key is pressed.
+    class Keybind {
     public:
-        /// @brief Get the theme manager instance
-        static ThemeManager* get();
+        /// @brief Construct a keybind.
+        /// @param key The key of the keybind.
+        /// @param id The ID of the keybind.
+        /// @param title The title of the keybind.
+        /// @param callback The callback to execute when the keybind is pressed.
+        /// @param internal Whether the keybind is internal or not.
+        Keybind(KeybindProps key, std::string id, std::string title, Function<void(KeyEvent)>&& callback, bool internal = false)
+            : m_id(std::move(id)), m_title(std::move(title)), m_callback(std::move(callback)), m_key(key),
+              m_internal(internal) {}
 
-        /// @brief Reloads the currently selected theme
-        void reloadTheme();
+        Keybind(Keybind&&) = default;
+        Keybind& operator=(Keybind&&) = default;
+        Keybind(Keybind const&) = delete;
+        Keybind& operator=(Keybind const&) = delete;
 
-        /// @brief Loads a theme from JSON file
-        /// @return True if load was successful, or False in case an error happened
-        bool loadTheme(asp::fs::PathView path);
+        /// @brief Get the key of the keybind.
+        [[nodiscard]] KeybindProps getKey() const { return m_key; }
 
-        /// @brief Saves current theme settings to a JSON file
-        void saveTheme(asp::fs::PathView path) const;
+        /// @brief Execute the keybind's callback with the given state.
+        void execute(KeyEvent down) { m_callback(down); }
 
-        /// @brief Saves current theme to default directory
-        void saveTheme() const;
+        /// @brief Get the ID of the keybind.
+        [[nodiscard]] std::string const& getId() const { return m_id; }
 
-        /// @brief Stores theme values to a json object
-        void applyValues(matjson::Value& json, bool flatten = false) const;
+        /// @brief Get the title of the keybind.
+        [[nodiscard]] std::string const& getTitle() const { return m_title; }
 
-        /// @brief Imports a ZIP file with theme settings and fonts
-        /// @return True if import was successful, or False in case an error happened
-        bool importTheme(asp::fs::PathView path);
+        /// @brief Check if the keybind is initialized.
+        [[nodiscard]] bool isInitialized() const { return m_initialized; }
 
-        /// @brief Exports a ZIP file with theme settings and fonts
-        void exportTheme(asp::fs::PathView path);
+        /// @brief Check if the keybind is initialized.
+        [[nodiscard]] bool isInternal() const { return m_internal; }
 
-        /// === Utils
+        /// @brief Set the keybind as initialized.
+        void setInitialized(bool initialized) { m_initialized = initialized; }
 
-        /// @brief [ImGui] Gets the actual UI scale (user setting * display ratio)
-        float getGlobalScale() const;
+        /// @brief Set the key of the keybind.
+        void setKey(KeybindProps key) { m_key = key; }
 
-        /// @brief Tries to read a theme file and gets its name if successful
-        static std::optional<ThemeMeta> checkTheme(asp::fs::PathView path);
-        /// @brief Returns a vector of all available built-in and custom themes
-        static std::vector<ThemeMeta> listAvailableThemes();
+        /// @brief Set the title of the keybind.
+        void setTitle(std::string title) { m_title = std::move(title); }
 
-        /// === Meta-colors
+    private:
+        std::string m_id;
+        std::string m_title;
+        Function<void(KeyEvent)> m_callback;
+        KeybindProps m_key;
+        bool m_initialized = false;
+        bool m_internal = false;
+    };
 
-        /// @brief Calculates colors based on the accent color for:
-        /// m_disabledColor, m_titleBackgroundColor,
-        /// m_titleForegroundColor, m_checkboxCheckmarkColor,
-        /// m_buttonBackgroundColor, m_buttonForegroundColor,
-        /// m_buttonDisabledColor, m_buttonDisabledForeground,
-        /// m_buttonHoveredColor, m_buttonHoveredForeground,
-        /// m_buttonActivatedColor, m_buttonActiveForeground
-        void applyAccentColor(const Color& color);
-        /// @brief Calculates colors based on the background color for:
-        /// m_backgroundColor, m_frameBackground, m_borderColor,
-        /// m_foregroundColor, m_checkboxForegroundColor, m_checkboxBackgroundColor
-        void applyBackgroundColor(const Color& color);
+    /// @brief A manager for keybinds.
+    class Manager {
+    public:
+        /// @brief Get the keybind manager.
+        static Manager* get();
 
-        /// === Properties
+        /// @brief Register a keybind to the manager (in case the keybind will be later used)
+        /// @param id The ID of the keybind.
+        /// @param title The title of the keybind.
+        /// @param callback The callback to execute when the keybind is pressed.
+        Keybind& registerKeybind(std::string id, std::string title, Function<void(KeyEvent)>&& callback);
 
-        /// [Meta] Theme name
-        CR_PROPERTY(std::string, m_themeName, ThemeName)
-        /// [Meta] Theme description
-        CR_PROPERTY(std::string, m_themeDescription, ThemeDescription)
-        /// [Meta] Theme author
-        CR_PROPERTY(std::string, m_themeAuthor, ThemeAuthor)
-        /// [Meta] Schema version
-        CR_PROPERTY(int, m_schemaVersion, SchemaVersion)
+        /// @brief Register a keybind without adding it to the keybinds UI tab. Useful for internal keybinds.
+        /// @param id The ID of the keybind.
+        /// @param callback The callback to execute when the keybind is pressed.
+        Keybind& addListener(std::string id, Function<void(KeyEvent)>&& callback);
 
-        /// Current renderer engine
-        PROPERTY_CS(RendererType, m_renderer, Renderer)
-        void setRenderer(RendererType renderer);
+        /// @brief Register a global listener that will be called for every key event.
+        void registerGlobalListener(Function<bool(KeyEvent)>&& callback);
 
-        /// [ImGui] Layout mode
-        PROPERTY_CS(imgui::LayoutMode, m_layoutMode, LayoutMode)
-        void setLayoutMode(imgui::LayoutMode mode);
-        /// [ImGui] Component theme
-        PROPERTY_CS(imgui::ComponentTheme, m_componentTheme, ComponentTheme)
-        void setComponentTheme(imgui::ComponentTheme theme);
+        /// @brief Unregister a keybind from the manager. This will completely remove it from the configuration.
+        /// @param id The ID of the keybind.
+        /// @return Whether the keybind was successfully unregistered.
+        bool unregisterKeybind(std::string const& id);
 
-        /// [ImGui] Global UI Scale
-        PROPERTY(float, m_uiScale, UIScale)
+        /// @brief Load keybinds from config.
+        void init();
 
-        /// [ImGui] Font file name
-        CR_PROPERTY_CS(std::string, m_selectedFont, SelectedFont)
-        void setSelectedFont(std::string value);
-        void setSelectedFont(int index);
-        static std::vector<std::string> getFontNames();
-        /// [ImGui] Font size
-        PROPERTY_CS(float, m_fontSize, FontSize)
-        void setFontSize(float value);
+        /// @brief Sets up the keybind manager UI tab.
+        void setupTab();
 
-        /// Frame padding
-        PROPERTY(float, m_framePadding, FramePadding)
-        /// Frame rounding in px
-        PROPERTY(float, m_frameRounding, FrameRounding)
+        /// @brief Update the keybinds. This should be called every frame.
+        void update();
 
-        /// Window margin (also used for stacking distance)
-        PROPERTY(float, m_windowMargin, WindowMargin)
-        /// Window rounding in px
-        PROPERTY(float, m_windowRounding, WindowRounding)
-        /// Window padding in px
-        PROPERTY(float, m_windowPadding, WindowPadding)
+        /// @brief Get all keybinds.
+        /// @return All keybinds.
+        [[nodiscard]] std::vector<Keybind> const& getKeybinds() const { return m_keybinds; }
 
-        /// Vertical spacing between components in px
-        PROPERTY(float, m_verticalSpacing, VerticalSpacing)
-        /// Horizontal spacing between components in px
-        PROPERTY(float, m_horizontalSpacing, HorizontalSpacing)
-        /// Vertical inner spacing between components in px
-        PROPERTY(float, m_verticalInnerSpacing, VerticalInnerSpacing)
-        /// Horizontal inner spacing between components in px
-        PROPERTY(float, m_horizontalInnerSpacing, HorizontalInnerSpacing)
+        /// @brief Get a keybind by its ID.
+        /// @param id The ID of the keybind.
+        /// @return The keybind with the given ID.
+        [[nodiscard]] std::optional<std::reference_wrapper<Keybind>> getKeybind(std::string_view id);
 
-        /// Indent spacing in px
-        PROPERTY(float, m_indentSpacing, IndentSpacing)
+        /// @brief Set whether a keybind is enabled or not.
+        /// @param id The ID of the keybind.
+        /// @param state The state of the keybind.
+        void setKeybindState(std::string_view id, bool state);
 
-        /// Border size in px
-        PROPERTY(float, m_borderSize, BorderSize)
+        /// @brief Register a key press.
+        /// @note This function is called from the key callback hook.
+        void registerKeyPress(KeyEvent key);
 
-        /// Whether to use blur
-        PROPERTY_CS(bool, m_enableBlur, BlurEnabled)
-        void setBlurEnabled(bool value);
-        /// Blur animation speed
-        PROPERTY(float, m_blurSpeed, BlurSpeed)
-        /// Blur intensity
-        PROPERTY(float, m_blurRadius, BlurRadius)
+        /// @brief Register a key release.
+        /// @note This function is called from the key callback hook.
+        void registerKeyRelease(KeyEvent key);
 
-        /// Window and popup background color
-        COLOR_PROPERTY(m_backgroundColor, BackgroundColor)
-        /// Controls background color
-        COLOR_PROPERTY(m_frameBackground, FrameBackground)
-        /// Primary text color
-        COLOR_PROPERTY(m_foregroundColor, ForegroundColor)
-        /// Disabled text color
-        COLOR_PROPERTY(m_disabledColor, DisabledColor)
-        /// Searched text color
-        COLOR_PROPERTY(m_searchedColor, SearchedColor)
-        /// Primary border color
-        COLOR_PROPERTY(m_borderColor, BorderColor)
+        /// @brief Get the unique ID for the menu keybind component.
+        [[nodiscard]] size_t getMenuKeybindUID() const { return m_menuKeybindUID; }
 
-        /// Title bar background color
-        COLOR_PROPERTY(m_titleBackgroundColor, TitleBackgroundColor)
-        /// Title bar foreground color
-        COLOR_PROPERTY(m_titleForegroundColor, TitleForegroundColor)
+    private:
+        std::vector<Keybind> m_keybinds;
+        std::vector<Function<bool(KeyEvent)>> m_globalListeners;
+        std::unordered_map<Keys, bool> m_keyStates;
+        std::unordered_map<Keys, bool> m_lastKeyStates;
+        size_t m_menuKeybindUID = 0;
+        bool m_initialized = false;
 
-        /// Checkbox background color
-        COLOR_PROPERTY(m_checkboxBackgroundColor, CheckboxBackgroundColor)
-        /// Checkbox checkmark color
-        COLOR_PROPERTY(m_checkboxCheckmarkColor, CheckboxCheckmarkColor)
-        /// Checkbox foreground color
-        COLOR_PROPERTY(m_checkboxForegroundColor, CheckboxForegroundColor)
+        Keybind& registerKeybindInternal(std::string id, std::string title, Function<void(KeyEvent)>&& callback, bool internal);
 
-        /// Button primary background
-        COLOR_PROPERTY(m_buttonBackgroundColor, ButtonBackgroundColor)
-        /// Button primary foreground
-        COLOR_PROPERTY(m_buttonForegroundColor, ButtonForegroundColor)
-
-        /// Button disabled background
-        COLOR_PROPERTY(m_buttonDisabledColor, ButtonDisabledBackground)
-        /// Button disabled foreground
-        COLOR_PROPERTY(m_buttonDisabledForeground, ButtonDisabledForeground)
-
-        /// Button hovered background
-        COLOR_PROPERTY(m_buttonHoveredColor, ButtonHoveredBackground)
-        /// Button hovered foreground
-        COLOR_PROPERTY(m_buttonHoveredForeground, ButtonHoveredForeground)
-
-        /// Button pressed background
-        COLOR_PROPERTY(m_buttonActivatedColor, ButtonActivatedBackground)
-        /// Button pressed foreground
-        COLOR_PROPERTY(m_buttonActiveForeground, ButtonActivatedForeground)
+        friend bool isKeyDown(Keys key);
+        friend bool isKeyPressed(Keys key);
+        friend bool isKeyReleased(Keys key);
+        friend bool isKeyDown(KeybindProps key);
+        friend bool isKeyPressed(KeybindProps key);
+        friend bool isKeyReleased(KeybindProps key);
     };
 }
 
-#undef PROPERTY
-#undef CR_PROPERTY
-#undef COLOR_PROPERTY
+template <>
+struct matjson::Serialize<eclipse::keybinds::KeybindProps> {
+    static Value toJson(eclipse::keybinds::KeybindProps const& key) {
+        return static_cast<int>(key.key) | (static_cast<int>(key.mods) << 8);
+    }
+
+    static geode::Result<eclipse::keybinds::KeybindProps> fromJson(Value const& value) {
+        GEODE_UNWRAP_INTO(int keyInt, value.as<int>());
+        eclipse::keybinds::KeybindProps props;
+        props.key = static_cast<eclipse::keybinds::Keys>(keyInt & 0xFF);
+        props.mods = (keyInt >> 8) & 0xFF;
+        return geode::Ok(props);
+    }
+};
