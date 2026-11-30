@@ -1,206 +1,144 @@
 #pragma once
+#ifndef ECLIPSE_CONFIG_HPP
+#define ECLIPSE_CONFIG_HPP
 
-#include <functional.hpp>
+#include <concepts>
 #include <string>
-#include <vector>
-#include <matjson.hpp>
+#include <utility>
+#include "events.hpp"
 
 namespace eclipse::config {
-    /// @brief Get the container for the configuration file.
-    matjson::Value& getStorage();
+    /// @brief Concept for supported types in the config system (bool, int, double, std::string)
+    template <typename T>
+    concept SupportedType = requires(T a) {
+        std::same_as<T, bool> || std::same_as<T, int> || std::same_as<T, double> || std::same_as<T, std::string> || std::same_as<T, std::string_view>;
+    };
+}
 
-    /// @brief Get the container for temporary storage.
-    matjson::Value& getTempStorage();
+#ifndef ECLIPSE_DONT_DEFINE_IMPLS
 
-    /// @brief Used internally to trigger callbacks for a value change
-    void executeCallbacks(std::string_view name);
-
-    /// @brief Used internally to trigger callbacks for a value change in temporary storage
-    void executeTempCallbacks(std::string_view name);
-
-    /// @brief Load the configuration file.
-    void load();
-
-    /// @brief Save the configuration file.
-    void save();
-
-    /// @brief Save the configuration file as a profile, to be loaded later.
-    /// @param profile Name of the profile to save.
-    void saveProfile(std::string_view profile);
-
-    /// @brief Load a configuration profile from profile name.
-    /// @param profile Name of the profile to load.
-    void loadProfile(std::string_view profile);
-
-    /// @brief Delete a configuration profile.
-    /// @param profile Name of the profile to delete.
-    void deleteProfile(std::string_view profile);
-
-    /// @brief Get a list of all configuration profiles.
-    std::vector<std::string> getProfiles();
-
-    /// @brief Check if a key exists in the configuration.
-    /// @param key Key to check.
-    /// @return True if the key exists in the configuration.
-    bool has(std::string_view key);
-
-    /// @brief Get a value by key from the configuration.
-    /// @tparam T Type of the value to get.
-    /// @param key Key to get the value from.
-    /// @param defaultValue Default value to return if the key does not exist.
-    /// @return Value from the configuration or the default value if the key does not exist.
-    template<typename T>
-    T get(std::string_view key, T const& defaultValue) {
-        auto res = getStorage().get(key);
-        if (!res) return defaultValue;
-        auto valueRes = res.unwrap().as<T>();
-        if (!valueRes) return defaultValue;
-        return std::move(valueRes).unwrap();
-    }
-
-    /// @brief Get a value by key from the configuration.
-    /// @note If the key does not exist, it will throw an exception.
-    /// @tparam T Type of the value to get.
-    /// @param key Key to get the value from.
-    /// @return Value from the configuration.
-    template<typename T>
-    geode::Result<T> get(std::string_view key) {
-        return getStorage()[key].as<T>().mapErr([&] -> std::string {
-            return fmt::format("Failed to get key '{}'", key);
-        });
-    }
-
-    /// @brief Set a value by key in the configuration.
-    /// @tparam T Type of the value to set.
-    /// @param key Key to set the value to.
-    /// @param value Value to set.
-    template<typename T>
-    void set(std::string_view key, T value) {
-        getStorage().set(key, std::move(value));
-        executeCallbacks(key);
-    }
-
-    /// @brief Erase a key from the configuration.
-    /// @param key Key to erase.
-    void erase(std::string_view key);
-
-    /// @brief Get the type of value by key in the configuration.
-    /// @param key Key to get the type of.
-    /// @return Type of the value.
-    matjson::Type getType(std::string_view key);
-
-    /// @brief Check if the value is of the specified type.
-    /// @tparam T Type to check.
-    /// @param key Key to check.
-    /// @return True if the value is of the specified type.
-    template<typename T>
-    bool is(std::string_view key) {
-        if (!has(key))
-            return false;
-
-        auto type = getType(key);
-        if constexpr (std::is_same_v<T, std::string>) {
-            return type == matjson::Type::String;
-        } else if constexpr (std::is_same_v<T, bool>) {
-            return type == matjson::Type::Bool;
+namespace eclipse::config {
+    /// @brief Get a config value by key from the session storage.
+    /// @param key The key of the value.
+    /// @param defaultValue The default value to return if the key doesn't exist.
+    /// @return The value of the key or the default value if the key doesn't exist.
+    template <SupportedType T>
+    T get(std::string_view key, T defaultValue) {
+        auto& vtable = __internal__::getVTable();
+        if constexpr (std::is_same_v<T, bool>) {
+            if (vtable.Config_getBool) {
+                return vtable.Config_getBool(key, defaultValue);
+            }
         } else if constexpr (std::is_same_v<T, int>) {
-            return type == matjson::Type::Number;
-        } else if constexpr (std::is_same_v<T, float>) {
-            return type == matjson::Type::Number;
+            if (vtable.Config_getInt) {
+                return vtable.Config_getInt(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, double>) {
+            if (vtable.Config_getDouble) {
+                return vtable.Config_getDouble(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            if (vtable.Config_getString) {
+                return vtable.Config_getString(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (vtable.Config_getString) {
+                return vtable.Config_getStringView(key, defaultValue);
+            }
         }
-
-        return false;
+        return defaultValue;
     }
 
-    /// @brief Set a value by key in the configuration if the key does not exist.
-    /// @tparam T Type of the value to set.
-    /// @param key Key to set the value to.
-    /// @param value Value to set.
-    template<typename T>
-    void setIfEmpty(std::string_view key, T value) {
-        if (!has(key)) set(key, std::move(value));
+    /// @brief Get a config value by key from the persistent storage (config.json).
+    /// @param key The key of the value.
+    /// @param defaultValue The default value to return if the key doesn't exist.
+    /// @return The value of the key or the default value if the key doesn't exist.
+    template <SupportedType T>
+    T getInternal(std::string_view key, T defaultValue) {
+        auto& vtable = __internal__::getVTable();
+        if constexpr (std::is_same_v<T, bool>) {
+            if (vtable.Config_getBoolInternal) {
+                return vtable.Config_getBoolInternal(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, int>) {
+            if (vtable.Config_getIntInternal) {
+                return vtable.Config_getIntInternal(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, double>) {
+            if (vtable.Config_getDoubleInternal) {
+                return vtable.Config_getDoubleInternal(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            if (vtable.Config_getStringInternal) {
+                return vtable.Config_getStringInternal(key, defaultValue);
+            }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (vtable.Config_getStringInternal) {
+                return vtable.Config_getStringViewInternal(key, defaultValue);
+            }
+        }
+        return defaultValue;
     }
 
-    /// @brief Registers a delegate which is called when a specific value in config is changed
-    /// @param key Key of the value which should have a delegate
-    /// @param callback Callback to call when value is changed
-    /// @param first If true, the delegate will be added to the front of the list
-    void addDelegate(std::string_view key, Function<void()>&& callback, bool first = false);
-
-    /// @brief Registers a delegate which is called when a specific value in temp is changed
-    /// @param key Key of the value which should have a delegate
-    /// @param callback Callback to call when value is changed
-    /// @param first If true, the delegate will be added to the front of the list
-    void addTempDelegate(std::string_view key, Function<void()>&& callback, bool first = false);
-
-    /// @brief Check if a key exists in the temporary storage.
-    /// @param key Key to check.
-    /// @return True if the key exists in the temporary storage.
-    inline bool hasTemp(std::string_view key);
-
-    /// @brief Get a value by key from the temporary storage.
-    /// @tparam T Type of the value to get.
-    /// @param key Key to get the value from.
-    /// @param defaultValue Default value to return if the key does not exist.
-    /// @return Value from the temporary storage or the default value if the key does not exist.
-    template<typename T>
-    T getTemp(std::string_view key, T const& defaultValue) {
-        auto res = getTempStorage().get(key);
-        if (!res) return defaultValue;
-        auto valueRes = res.unwrap().as<T>();
-        if (!valueRes) return defaultValue;
-        return std::move(valueRes).unwrap();
+    /// @brief Set a config value by key in the session storage.
+    /// @param key The key of the value.
+    /// @param value The value to set.
+    template <SupportedType T>
+    void set(std::string_view key, T value) {
+        auto& vtable = __internal__::getVTable();
+        if constexpr (std::is_same_v<T, bool>) {
+            if (vtable.Config_setBool) {
+                vtable.Config_setBool(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, int>) {
+            if (vtable.Config_setInt) {
+                vtable.Config_setInt(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, double>) {
+            if (vtable.Config_setDouble) {
+                vtable.Config_setDouble(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            if (vtable.Config_setString) {
+                vtable.Config_setString(key, std::move(value));
+            }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (vtable.Config_setStringView) {
+                vtable.Config_setStringView(key, value);
+            }
+        }
     }
 
-    /// @brief Get a value by key from the temporary storage.
-    /// @note If the key does not exist, it will throw an exception.
-    /// @tparam T Type of the value to get.
-    /// @param key Key to get the value from.
-    /// @return Value from the temporary storage.
-    template<typename T>
-    geode::Result<T> getTemp(std::string_view key) {
-        return getTempStorage()[key].as<T>().mapErr([&] -> std::string {
-            return fmt::format("Failed to get key '{}'", key);
-        });
-    }
-
-    /// @brief Set a value by key in the temporary storage.
-    /// @tparam T Type of the value to set.
-    /// @param key Key to set the value to.
-    /// @param value Value to set.
-    template<typename T>
-    void setTemp(std::string_view key, T value) {
-        getTempStorage().set(key, std::move(value));
-        executeTempCallbacks(key);
-    }
-
-    namespace __impl {
-        template <size_t N>
-        struct Key {
-            char data[N];
-            explicit(false) constexpr Key(char const* str) { std::copy_n(str, N, data); }
-            constexpr operator std::string_view() const { return {data, N}; }
-        };
-
-        template <size_t N>
-        Key(char const (&)[N]) -> Key<N - 1>;
-    }
-
-    /// @brief Cached version of get function to avoid multiple lookups.
-    template <__impl::Key key, typename T>
-    T get(T const& defaultValue = T{}) {
-        static T value = (addDelegate(key, [] {
-            value = get<T>(key, T{});
-        }, true), get<T>(key, defaultValue));
-        return value;
-    }
-
-    /// @brief Cached version of getTemp function to avoid multiple lookups.
-    template <__impl::Key key, typename T>
-    T getTemp(T const& defaultValue = T{}) {
-        static T value = (addTempDelegate(key, [] {
-            value = getTemp<T>(key, T{});
-        }, true), getTemp<T>(key, defaultValue));
-        return value;
+    /// @brief Set a config value by key in the persistent storage (config.json).
+    /// @param key The key of the value.
+    /// @param value The value to set.
+    template <SupportedType T>
+    void setInternal(std::string_view key, T value) {
+        auto& vtable = __internal__::getVTable();
+        if constexpr (std::is_same_v<T, bool>) {
+            if (vtable.Config_setBoolInternal) {
+                vtable.Config_setBoolInternal(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, int>) {
+            if (vtable.Config_setIntInternal) {
+                vtable.Config_setIntInternal(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, double>) {
+            if (vtable.Config_setDoubleInternal) {
+                vtable.Config_setDoubleInternal(key, value);
+            }
+        } else if constexpr (std::is_same_v<T, std::string>) {
+            if (vtable.Config_setStringInternal) {
+                vtable.Config_setStringInternal(key, std::move(value));
+            }
+        } else if constexpr (std::is_same_v<T, std::string_view>) {
+            if (vtable.Config_setStringViewInternal) {
+                vtable.Config_setStringViewInternal(key, value);
+            }
+        }
     }
 }
+
+#endif // ECLIPSE_DONT_DEFINE_IMPLS
+
+#endif // ECLIPSE_CONFIG_HPP
